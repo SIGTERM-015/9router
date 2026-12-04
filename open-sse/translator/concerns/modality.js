@@ -81,7 +81,9 @@ function stripOpenAI(body, caps) {
   });
 }
 
-// Claude messages[].content[].
+// Claude messages[].content[], including the media a tool returned inside a
+// tool_result (Claude Code screenshots, Read on an image file). The Claude→OpenAI
+// translator lifts those into the following user turn, so they count as input too.
 function stripClaude(body, caps) {
   if (!Array.isArray(body.messages)) return;
   const last = body.messages.length - 1;
@@ -89,6 +91,10 @@ function stripClaude(body, caps) {
     if (!Array.isArray(msg.content)) return;
     const removed = new Set();
     msg.content = filterBlocks(msg.content, capForClaudeBlock, caps, removed, i === last);
+    for (const block of msg.content) {
+      if (block?.type !== "tool_result" || !Array.isArray(block.content)) continue;
+      block.content = filterBlocks(block.content, capForClaudeBlock, caps, new Set(), i === last);
+    }
   });
 }
 
@@ -165,4 +171,76 @@ export function stripUnsupportedModalities(body, sourceFormat, caps) {
       stripOpenAI(body, caps);
   }
   return true;
+}
+
+// ── Image count cap ──────────────────────────────────────────────────────
+// Some upstreams reject a request whose history holds more than N images
+// (Abliteration: 4, "media_count_exceeded"). Clients resend the whole history
+// every turn, so once a session crosses N every later turn fails. Keep the N
+// newest images and swap the older ones for a text placeholder in place.
+
+const isImageMime = (mime) => typeof mime === "string" && mime.startsWith("image/");
+
+// Every image slot in the body, oldest first: { list, index, placeholder }.
+function imageSlots(body, sourceFormat) {
+  const slots = [];
+  const scan = (list, isImage, placeholder) => {
+    if (!Array.isArray(list)) return;
+    list.forEach((item, index) => { if (isImage(item)) slots.push({ list, index, placeholder }); });
+  };
+  const text = (t) => ({ type: "text", text: t });
+  const inputText = (t) => ({ type: "input_text", text: t });
+  const geminiText = (t) => ({ text: t });
+  const geminiImage = (p) => isImageMime(p?.inlineData?.mimeType) || isImageMime(p?.fileData?.mimeType);
+
+  switch (sourceFormat) {
+    case FORMATS.CLAUDE:
+      for (const msg of body.messages || []) {
+        if (!Array.isArray(msg?.content)) continue;
+        for (const block of msg.content) {
+          // A tool result sits before the blocks that follow it in the same turn.
+          if (block?.type === "tool_result") scan(block.content, (b) => b?.type === "image", text);
+        }
+        scan(msg.content, (b) => b?.type === "image", text);
+      }
+      break;
+    case FORMATS.OPENAI_RESPONSES:
+    case FORMATS.OPENAI_RESPONSE:
+    case FORMATS.CODEX:
+      for (const item of body.input || []) {
+        scan(item?.content, (b) => b?.type === "input_image", inputText);
+        scan(item?.output, (b) => b?.type === "input_image", inputText);
+      }
+      break;
+    case FORMATS.GEMINI:
+    case FORMATS.GEMINI_CLI:
+    case FORMATS.VERTEX:
+      for (const c of body.contents || []) scan(c?.parts, geminiImage, geminiText);
+      break;
+    case FORMATS.ANTIGRAVITY:
+      for (const c of body?.request?.contents || []) scan(c?.parts, geminiImage, geminiText);
+      break;
+    default:
+      for (const msg of body.messages || []) {
+        scan(msg?.content, (b) => b?.type === "image_url" || b?.type === "image", text);
+      }
+  }
+  return slots;
+}
+
+/**
+ * Keep at most `maxImages` images (the newest) in the source-format body, in place.
+ * @param {object} body - request body (source format)
+ * @param {string} sourceFormat - one of FORMATS
+ * @param {number|null|undefined} maxImages - capability limit; null/undefined = unlimited
+ * @returns {number} how many images were replaced by a placeholder
+ */
+export function capImageCount(body, sourceFormat, maxImages) {
+  if (!body || !Number.isInteger(maxImages) || maxImages < 0) return 0;
+  const slots = imageSlots(body, sourceFormat);
+  const excess = slots.length - maxImages;
+  if (excess <= 0) return 0;
+  const note = `[Earlier image omitted: this model accepts at most ${maxImages} images per conversation.]`;
+  for (const { list, index, placeholder } of slots.slice(0, excess)) list[index] = placeholder(note);
+  return excess;
 }

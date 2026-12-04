@@ -61,6 +61,7 @@ export const DEFAULT_CAPABILITIES = {
   thinkingCanDisable: true,  // false → model cannot turn thinking off (clamp to min instead of disable)
   thinkingRange: null,       // { min, max } for budget formats; null = no clamp
   thinkingEffortSupported: false, // zai format only: model accepts a reasoning_effort level (GLM-5.2+; older GLM ignores it)
+  maxImages: null,      // most images the upstream accepts across the whole history; null = no limit
   // limits (tokens)
   contextWindow: 200000,
   maxOutput: 64000,
@@ -86,6 +87,11 @@ export function capabilitiesFromServiceKind(kind) {
  * otherwise mis-match. Only declare deltas vs DEFAULT.
  */
 export const MODEL_CAPABILITIES = {
+  // Abliteration: only these two read images, and the API rejects a request whose
+  // history holds more than 4 (media_count_exceeded). -large / -large-v2 are text-only.
+  // https://docs.abliteration.ai/capabilities/images
+  "abliterated-model":             { vision: true, maxImages: 4 },
+  "abliterated-model-large-flash": { vision: true, maxImages: 4 },
   "sensenova-6.8-flash-lite": {
     vision: true,
     reasoning: true,
