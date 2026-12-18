@@ -82,6 +82,7 @@ vi.mock("../../open-sse/providers/capabilities.js", () => ({
 
 vi.mock("../../open-sse/translator/concerns/modality.js", () => ({
   stripUnsupportedModalities: vi.fn(() => false),
+  capImageCount: vi.fn(() => 0),
 }));
 
 vi.mock("../../open-sse/translator/concerns/prefetch.js", () => ({
